@@ -1,20 +1,24 @@
 """
-core/voice/tts.py — Text-to-Speech Engine with Urgency Register Shift (Section 5.2, 17).
+core/voice/tts.py — Text-to-Speech Engine with Natural Human Voice (Section 5.2, 17).
 
 Persona:
 - Name: Nadim
-- Default tone: Warm, cheerful, calm Egyptian peer (ar-EG-ShakirNeural)
-- Sentinel / Urgent mode: Slower, lower, direct, deliberate
-- Real neural audio generation via edge-tts with disk caching and direct Windows playback
+- Default tone: Calm, approachable, natural human conversational tone
+- Primary Voice: `en-US-BrianNeural` (Casual, warm, natural human English)
+- Arabic Voice: `ar-EG-ShakirNeural` (Authentic Egyptian Arabic)
+- Sentinel / Urgent mode: Slower, lower, direct, deliberate (-15% rate)
+- Real neural audio generation via edge-tts with disk caching and native WinMM MCI playback
 """
 
 from __future__ import annotations
 
 import asyncio
+import ctypes
 import hashlib
 import logging
 import os
-import subprocess
+import re
+import time
 from dataclasses import dataclass
 from enum import Enum
 from pathlib import Path
@@ -24,7 +28,7 @@ logger = logging.getLogger(__name__)
 
 
 class VoiceRegister(str, Enum):
-    CALM_PEER = "calm_peer"             # Default morning & day tone
+    CALM_PEER = "calm_peer"             # Default daily tone (approachable, human, friendly)
     SENTINEL_URGENT = "sentinel_urgent" # Hack alert / emergency (slower, lower, deliberate)
 
 
@@ -40,19 +44,40 @@ class TTSAudioResult:
 
 
 class TextToSpeechEngine:
-    """TTS synthesizes speech matching Nadim's warm, calm Egyptian voice personality."""
+    """TTS synthesizes speech matching Nadim's calm, natural human voice personality."""
 
-    DEFAULT_VOICE = "ar-EG-ShakirNeural"
-    ENGLISH_VOICE = "en-US-AndrewNeural"
+    DEFAULT_ENGLISH_VOICE = "en-US-BrianNeural"
+    DEFAULT_ARABIC_VOICE = "ar-EG-ShakirNeural"
 
     def __init__(self, cache_dir: Optional[Path | str] = None) -> None:
         self.cache_dir = Path(cache_dir) if cache_dir else Path.home() / ".nadim" / "tts_cache"
         self.cache_dir.mkdir(parents=True, exist_ok=True)
         self._memory_cache: Dict[str, bytes] = {}
 
-    def _get_cache_path(self, text: str, register: VoiceRegister, rate_str: str) -> Path:
-        h = hashlib.sha256(f"{text}_{register.value}_{rate_str}".encode("utf-8")).hexdigest()[:16]
+    def _select_voice(self, text: str) -> str:
+        """Choose appropriate voice based on language content."""
+        # Count Arabic characters
+        arabic_chars = len(re.findall(r"[\u0600-\u06FF]", text))
+        total_chars = len(re.findall(r"\w", text)) or 1
+        # If more than 40% Arabic characters, use Egyptian Arabic voice; otherwise use English Brian
+        if (arabic_chars / total_chars) > 0.4:
+            return self.DEFAULT_ARABIC_VOICE
+        return self.DEFAULT_ENGLISH_VOICE
+
+    def _get_cache_path(self, text: str, voice: str, register: VoiceRegister, rate_str: str) -> Path:
+        h = hashlib.sha256(f"{text}_{voice}_{register.value}_{rate_str}".encode("utf-8")).hexdigest()[:16]
         return self.cache_dir / f"nadim_{h}.mp3"
+
+    def _prepare_phonetics(self, text: str, voice: str) -> str:
+        """Ensure Nadeem / نديم is pronounced naturally without weird pronunciation."""
+        if "Brian" in voice or "en-" in voice:
+            # English voice: spell as Nadeem so it's pronounced /nəˈdiːm/
+            text = re.sub(r"\bNadim\b", "Nadeem", text)
+            text = re.sub(r"\bnadim\b", "Nadeem", text)
+        else:
+            # Arabic voice: ensure it is pronounced as نَدِيم
+            text = re.sub(r"\bنديم\b", "نَدِيم", text)
+        return text
 
     async def synthesize_async(
         self,
@@ -61,8 +86,13 @@ class TextToSpeechEngine:
         speed: float = 1.0,
     ) -> TTSAudioResult:
         """
-        Synthesize speech using Microsoft Edge Neural TTS (Egyptian Arabic).
+        Synthesize speech using Microsoft Edge Neural TTS.
         """
+        voice = self._select_voice(text)
+        spoken_text = self._prepare_phonetics(text, voice)
+
+        voice = self._select_voice(text)
+
         if register == VoiceRegister.SENTINEL_URGENT:
             rate_str = "-15%"
             pitch_str = "-5Hz"
@@ -70,7 +100,7 @@ class TextToSpeechEngine:
             rate_str = "+0%" if speed == 1.0 else f"{int((speed - 1.0) * 100):+d}%"
             pitch_str = "+0Hz"
 
-        cache_file = self._get_cache_path(text, register, rate_str)
+        cache_file = self._get_cache_path(text, voice, register, rate_str)
 
         if cache_file.exists():
             data = cache_file.read_bytes()
@@ -88,14 +118,14 @@ class TextToSpeechEngine:
             import edge_tts
 
             communicate = edge_tts.Communicate(
-                text=text,
-                voice=self.DEFAULT_VOICE,
+                text=spoken_text,
+                voice=voice,
                 rate=rate_str,
                 pitch=pitch_str,
             )
             await communicate.save(str(cache_file))
             data = cache_file.read_bytes()
-            logger.info("Generated neural speech [%s]: '%s...'", register.value, text[:40])
+            logger.info("Generated neural speech (%s) [%s]: '%s...'", voice, register.value, text[:40])
             return TTSAudioResult(
                 text=text,
                 audio_path=str(cache_file),
@@ -140,9 +170,6 @@ class TextToSpeechEngine:
 
     def play_audio(self, audio_path: str, wait: bool = True) -> None:
         """Play audio file through Windows default sound device via WinMM MCI."""
-        import ctypes
-        import time
-
         abs_path = os.path.abspath(audio_path)
         alias = f"nadim_{int(time.time() * 1000)}"
         wait_flag = " wait" if wait else ""
