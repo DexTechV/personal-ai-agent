@@ -80,6 +80,7 @@ class NadeemLiveSystem:
         # Daniel's WhatsApp identifiers
         self.daniel_jid = "91302985232609@lid"
         self.alarm_sent_today = False
+        self.last_reply_sent: str = ""
 
         # Memory Store & Continuous Learner
         self.memory_store = MemoryStore(data_dir / "memory.db")
@@ -163,8 +164,11 @@ class NadeemLiveSystem:
         if (
             raw_text.startswith("🤖")
             or "*Nadeem:*" in raw_text
+            or "Nadeem:" in raw_text
+            or "نديم:" in raw_text
             or "🚨 *Family Message" in raw_text
             or "🤖 *Nadeem Chief of Staff:*" in raw_text
+            or (self.last_reply_sent and self.last_reply_sent.strip() in raw_text.strip())
         ):
             return
 
@@ -210,6 +214,7 @@ class NadeemLiveSystem:
 
             res = self.orchestrator.process_utterance(clean_cmd or text, device_id="daniels_phone")
             reply = res.get("reply", "") if isinstance(res, dict) else str(res)
+            self.last_reply_sent = reply
 
             print(f"[Nadeem WhatsApp Reply to Daniel]: '{reply}'")
 

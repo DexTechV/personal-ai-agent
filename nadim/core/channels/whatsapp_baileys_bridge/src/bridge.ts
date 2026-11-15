@@ -57,6 +57,7 @@ async function main(): Promise<void> {
   let sock: WASocket | null = null;
   let reconnectTimer: NodeJS.Timeout | null = null;
   const contactsMap = new Map<string, string>();
+  const sentMessageIds = new Set<string>();
 
   function updateContact(id: string, name?: string | null): void {
     if (!id || !name) return;
@@ -127,6 +128,11 @@ async function main(): Promise<void> {
       for (const msg of m.messages) {
         if (!msg.message) continue;
 
+        // Drop any message that was sent by this bot instance
+        if (msg.key.id && sentMessageIds.has(msg.key.id)) {
+          continue;
+        }
+
         const rawAudio =
           msg.message.audioMessage ||
           (msg.message as any).ephemeralMessage?.message?.audioMessage ||
@@ -148,6 +154,8 @@ async function main(): Promise<void> {
         if (
           text.startsWith("🤖") ||
           text.includes("*Nadeem:*") ||
+          text.includes("Nadeem:") ||
+          text.includes("نديم:") ||
           text.includes("🚨 *Family Message") ||
           text.includes("🤖 *Nadeem Chief of Staff:*")
         ) {
@@ -269,7 +277,10 @@ async function main(): Promise<void> {
 
     if (cmd.type === "send" && sock) {
       try {
-        await sock.sendMessage(cmd.jid as string, { text: cmd.text as string });
+        const sent = await sock.sendMessage(cmd.jid as string, { text: cmd.text as string });
+        if (sent?.key?.id) {
+          sentMessageIds.add(sent.key.id);
+        }
         emit({ type: "sent", to: cmd.jid, mode: "text" });
       } catch (err: any) {
         emit({ type: "error", message: `Send failed: ${err.message}` });
@@ -278,11 +289,14 @@ async function main(): Promise<void> {
       try {
         const filePath = cmd.file as string;
         const audioBuffer = fs.readFileSync(filePath);
-        await sock.sendMessage(cmd.jid as string, {
+        const sent = await sock.sendMessage(cmd.jid as string, {
           audio: audioBuffer,
           mimetype: "audio/mp4",
           ptt: true,
         });
+        if (sent?.key?.id) {
+          sentMessageIds.add(sent.key.id);
+        }
         emit({ type: "sent", to: cmd.jid, mode: "voice" });
       } catch (err: any) {
         emit({ type: "error", message: `Send voice failed: ${err.message}` });
