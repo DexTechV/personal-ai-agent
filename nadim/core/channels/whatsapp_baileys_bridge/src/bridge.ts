@@ -115,6 +115,12 @@ async function main(): Promise<void> {
 
         const isFromMe = Boolean(msg.key.fromMe);
         const jid = msg.key.remoteJid || "";
+
+        // Ignore WhatsApp Channels / Newsletters and Status Broadcasts
+        if (jid.endsWith("@newsletter") || jid.endsWith("@broadcast") || jid.includes("@newsletter")) {
+          continue;
+        }
+
         const isGroup = jid.endsWith("@g.us");
 
         const meId = (sock?.user?.id || (state as any)?.creds?.me?.id || "").replace(/:\d+/, "").split("@")[0];
