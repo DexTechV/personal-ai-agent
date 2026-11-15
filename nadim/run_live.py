@@ -151,6 +151,7 @@ class NadeemLiveSystem:
 
     def _on_whatsapp_message(self, event: dict) -> None:
         sender = event.get("sender", "unknown")
+        sender_name = event.get("sender_name") or sender
         raw_text = event.get("text", "")
         jid = event.get("jid", "")
         is_voice = event.get("is_voice", False)
@@ -178,16 +179,19 @@ class NadeemLiveSystem:
             or any(w in text.lower() for w in ["nadeem", "نديم", "/morning", "/tasks", "/balance", "صرفت", "wake up", "wakeup", "!test"])
         )
 
-        if is_from_daniel:
+        # Ensure Daniel's private JID is updated to his direct self-chat, never a group
+        if is_from_daniel and not jid.endswith("@g.us"):
             self.daniel_jid = jid
 
         display_text = format_display_text(text)
-        print(f"\n[Incoming WhatsApp] From: {sender} | JID: {jid} | FromDaniel: {is_from_daniel}")
+        print(f"\n[Incoming WhatsApp] From: {sender_name} | JID: {jid} | FromDaniel: {is_from_daniel}")
         print(f"[Message]: {display_text}")
 
         # Case 1: Daniel is chatting with Nadeem (The Boss!)
+        # ALWAYS reply to Daniel's private chat — never into groups or other accounts!
         if is_from_daniel:
             clean_cmd = re.sub(r"^(?:nadeem|نديم|/n|!n)\s*", "", text, flags=re.IGNORECASE).strip()
+            target_chat = self.daniel_jid
 
             # Test command: Daniel can test morning brief right now
             if any(w in clean_cmd.lower() for w in ["!test_morning", "!morning", "!wakeup"]):
@@ -200,13 +204,13 @@ class NadeemLiveSystem:
 
             print(f"[Nadeem WhatsApp Reply to Daniel]: '{reply}'")
 
-            # 1. Send WhatsApp Text
-            self.whatsapp.send_message(jid, f"🤖 *Nadeem:*\n{reply}")
+            # 1. Send WhatsApp Text to Daniel's personal chat
+            self.whatsapp.send_message(target_chat, f"🤖 *Nadeem:*\n{reply}")
 
-            # 2. Synthesize & Send WhatsApp Voice Note (PTT)
+            # 2. Synthesize & Send WhatsApp Voice Note (PTT) to Daniel's personal chat
             audio_res = self.tts.synthesize(reply)
             if audio_res.audio_path and os.path.exists(audio_res.audio_path):
-                self.whatsapp.send_voice_note(jid, audio_res.audio_path)
+                self.whatsapp.send_voice_note(target_chat, audio_res.audio_path)
 
             # 3. If Daniel approved replying to an external contact, dispatch it!
             if isinstance(res, dict) and res.get("dispatch_to_contact"):
@@ -219,23 +223,23 @@ class NadeemLiveSystem:
         # Case 2: Incoming message from an external contact or group
         is_group = event.get("is_group", False) or "@g.us" in jid
         if is_group:
-            print(f"[Group Silenced]: {format_display_text(text)}")
+            print(f"[Group Silenced]: {sender_name}: {format_display_text(text)}")
             return
 
         # Check family
-        is_family = any(w in sender.lower() or w in text.lower() for w in ["baba", "mama", "father", "mother", "بابا", "ماما"])
+        is_family = any(w in sender_name.lower() or w in text.lower() for w in ["baba", "mama", "father", "mother", "بابا", "ماما"])
         if is_family:
-            alert_text = f"Dani, you have a message from family ({sender}): \"{text}\""
+            alert_text = f"Dani, you have a message from family ({sender_name}): \"{text}\""
             print(f"[Family Alert]: {alert_text}")
-            self.whatsapp.send_message(self.daniel_jid, f"🚨 *Family Message (Needs Your Attention):*\nFrom: {sender}\n\"{text}\"")
-            audio_alert = self.tts.synthesize(f"Dani, you have a message from family ({sender}) that needs your personal reply.")
+            self.whatsapp.send_message(self.daniel_jid, f"🚨 *Family Message (Needs Your Attention):*\nFrom: {sender_name}\n\"{text}\"")
+            audio_alert = self.tts.synthesize(f"Dani, you have a message from family ({sender_name}) that needs your personal reply.")
             if audio_alert.audio_path and os.path.exists(audio_alert.audio_path):
                 self.whatsapp.send_voice_note(self.daniel_jid, audio_alert.audio_path)
             return
 
         # 1-on-1 Contact (Chief of Staff: Read first, ask Daniel before doing anything!)
         briefing = self.orchestrator.analyze_incoming_contact_message(
-            sender_name=sender,
+            sender_name=sender_name,
             sender_jid=jid,
             text=text,
         )

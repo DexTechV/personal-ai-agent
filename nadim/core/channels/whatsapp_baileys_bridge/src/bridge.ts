@@ -2,7 +2,8 @@
  * OpenJarvis / Nadeem WhatsApp Baileys Bridge
  *
  * Full bidirectional communication:
- * - Text and PTT Voice Memos
+ * - Real Contact Names (from phone address book + pushName)
+ * - Native WhatsApp PTT Voice Notes (Opus OGG with waveform)
  * - Accurate Boss Detection (Daniel's self-chat and direct commands)
  * - Anti-spam safe reconnect backoff
  */
@@ -15,6 +16,7 @@ import makeWASocket, {
   useMultiFileAuthState,
   WASocket,
 } from "@whiskeysockets/baileys";
+import { execFileSync } from "child_process";
 import * as fs from "fs";
 import * as path from "path";
 import * as readline from "readline";
@@ -22,6 +24,37 @@ import * as qrcodeTerminal from "qrcode-terminal";
 
 function emit(event: Record<string, unknown>): void {
   process.stdout.write(JSON.stringify(event) + "\n");
+}
+
+let ffmpegExecutable = "ffmpeg";
+try {
+  const installer = require("@ffmpeg-installer/ffmpeg");
+  if (installer && installer.path && fs.existsSync(installer.path)) {
+    ffmpegExecutable = installer.path;
+  }
+} catch {
+  // fallback to system ffmpeg
+}
+
+function convertToOpusOgg(inputPath: string, outputPath: string): boolean {
+  try {
+    execFileSync(
+      ffmpegExecutable,
+      [
+        "-y",
+        "-i", inputPath,
+        "-c:a", "libopus",
+        "-b:a", "32k",
+        "-vbr", "on",
+        outputPath,
+      ],
+      { stdio: "ignore" }
+    );
+    return fs.existsSync(outputPath);
+  } catch (err: any) {
+    emit({ type: "error", message: `FFmpeg voice conversion failed: ${err.message}` });
+    return false;
+  }
 }
 
 function parseArgs(): { authDir: string } {
@@ -55,6 +88,16 @@ async function main(): Promise<void> {
 
   let sock: WASocket | null = null;
   let reconnectTimer: NodeJS.Timeout | null = null;
+  const contactsMap = new Map<string, string>();
+
+  function updateContact(id: string, name?: string | null): void {
+    if (!id || !name) return;
+    contactsMap.set(id, name);
+    const clean = id.replace(/:\d+/, "").split("@")[0];
+    if (clean) {
+      contactsMap.set(clean, name);
+    }
+  }
 
   function startSocket(): void {
     if (reconnectTimer) {
@@ -72,6 +115,19 @@ async function main(): Promise<void> {
     });
 
     sock.ev.on("creds.update", saveCreds);
+
+    // Save contact names from address book sync
+    sock.ev.on("contacts.upsert", (contacts: any[]) => {
+      for (const c of contacts) {
+        updateContact(c.id, c.name || c.notify || c.verifiedName);
+      }
+    });
+
+    sock.ev.on("contacts.update", (updates: any[]) => {
+      for (const u of updates) {
+        updateContact(u.id, u.name || u.notify || u.verifiedName);
+      }
+    });
 
     sock.ev.on("connection.update", (update) => {
       const { connection, lastDisconnect, qr } = update;
@@ -103,12 +159,19 @@ async function main(): Promise<void> {
       for (const msg of m.messages) {
         if (!msg.message) continue;
 
-        const isVoice = Boolean(msg.message.audioMessage);
+        const rawAudio =
+          msg.message.audioMessage ||
+          (msg.message as any).ephemeralMessage?.message?.audioMessage ||
+          (msg.message as any).viewOnceMessage?.message?.audioMessage ||
+          (msg.message as any).viewOnceMessageV2?.message?.audioMessage;
+
+        const isVoice = Boolean(rawAudio);
         const text =
           msg.message.conversation ||
           msg.message.extendedTextMessage?.text ||
           msg.message.imageMessage?.caption ||
           msg.message.videoMessage?.caption ||
+          (msg.message as any).ephemeralMessage?.message?.extendedTextMessage?.text ||
           (isVoice ? "[Voice Memo]" : "");
 
         if (!text && !isVoice) continue;
@@ -161,21 +224,42 @@ async function main(): Promise<void> {
           }
         }
 
+        // Resolve Contact Name instead of raw phone/LID numbers
+        const senderJid = msg.key.participant || jid;
+        const senderClean = senderJid.replace(/:\d+/, "").split("@")[0];
+        const pushName = msg.pushName || "";
+        const senderName =
+          contactsMap.get(senderJid) ||
+          contactsMap.get(senderClean) ||
+          contactsMap.get(jid) ||
+          contactsMap.get(remote) ||
+          pushName ||
+          senderClean;
+
         let audioFile = "";
         if (isVoice) {
           try {
-            const buffer = await downloadMediaMessage(msg, "buffer", {});
+            const buffer = await downloadMediaMessage(
+              msg,
+              "buffer",
+              {},
+              {
+                logger: undefined as any,
+                reuploadRequest: sock.updateMediaMessage,
+              }
+            );
             audioFile = path.join(tempVoiceDir, `voice_${Date.now()}.ogg`);
             fs.writeFileSync(audioFile, buffer);
-          } catch (e) {
-            // audio download fallback
+          } catch (e: any) {
+            emit({ type: "error", message: `Audio download failed: ${e.message}` });
           }
         }
 
         emit({
           type: "message",
           jid,
-          sender: msg.key.participant || jid,
+          sender: senderJid,
+          sender_name: senderName,
           text,
           message_id: msg.key.id || "",
           from_me: isFromMe,
@@ -208,18 +292,29 @@ async function main(): Promise<void> {
     if (cmd.type === "send" && sock) {
       try {
         await sock.sendMessage(cmd.jid as string, { text: cmd.text as string });
+        emit({ type: "sent", to: cmd.jid, mode: "text" });
       } catch (err: any) {
         emit({ type: "error", message: `Send failed: ${err.message}` });
       }
     } else if (cmd.type === "send_voice" && sock) {
       try {
         const filePath = cmd.file as string;
-        const audioBuffer = fs.readFileSync(filePath);
+        let targetFile = filePath;
         const ext = path.extname(filePath).toLowerCase();
-        const mimetype = ext === ".mp3" ? "audio/mpeg" : (ext === ".ogg" ? "audio/ogg; codecs=opus" : "audio/mp4");
+
+        // Convert MP3 or other formats to native WhatsApp Opus OGG
+        if (ext !== ".ogg") {
+          const oggPath = path.join(tempVoiceDir, `ptt_${Date.now()}.ogg`);
+          const converted = convertToOpusOgg(filePath, oggPath);
+          if (converted) {
+            targetFile = oggPath;
+          }
+        }
+
+        const audioBuffer = fs.readFileSync(targetFile);
         await sock.sendMessage(cmd.jid as string, {
           audio: audioBuffer,
-          mimetype: mimetype,
+          mimetype: "audio/ogg; codecs=opus",
           ptt: true,
         });
         emit({ type: "sent", to: cmd.jid, mode: "voice" });
