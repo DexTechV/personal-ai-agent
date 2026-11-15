@@ -1,5 +1,5 @@
 /**
- * OpenJarvis WhatsApp Baileys Bridge
+ * OpenJarvis / Nadeem WhatsApp Baileys Bridge
  *
  * JSON-line protocol on stdio:
  *
@@ -8,14 +8,16 @@
  *   {"type":"disconnect"}
  *
  * Output events (stdout):
- *   {"type":"message","jid":"<jid>","sender":"<sender>","text":"<text>","message_id":"<id>"}
+ *   {"type":"message","jid":"<jid>","sender":"<sender>","text":"<text>","message_id":"<id>","from_me":boolean}
  *   {"type":"status","status":"connected"|"disconnected"}
  *   {"type":"qr","data":"<qr-string>"}
  *   {"type":"error","message":"<description>"}
  */
 
 import makeWASocket, {
+  Browsers,
   DisconnectReason,
+  fetchLatestWaWebVersion,
   useMultiFileAuthState,
   WASocket,
 } from "@whiskeysockets/baileys";
@@ -51,12 +53,30 @@ async function main(): Promise<void> {
 
   const { state, saveCreds } = await useMultiFileAuthState(authDir);
 
+  let waVersion: any;
+  try {
+    const fetched = await fetchLatestWaWebVersion();
+    waVersion = fetched.version;
+  } catch (err) {
+    waVersion = undefined;
+  }
+
   let sock: WASocket | null = null;
+  let reconnectTimer: NodeJS.Timeout | null = null;
 
   function startSocket(): void {
+    if (reconnectTimer) {
+      clearTimeout(reconnectTimer);
+      reconnectTimer = null;
+    }
+
     sock = makeWASocket({
+      version: waVersion,
       auth: state,
       printQRInTerminal: false,
+      browser: Browsers.ubuntu("Chrome"),
+      connectTimeoutMs: 60000,
+      defaultQueryTimeoutMs: 60000,
     });
 
     sock.ev.on("creds.update", saveCreds);
@@ -65,10 +85,12 @@ async function main(): Promise<void> {
       const { connection, lastDisconnect, qr } = update;
 
       if (qr) {
-        // Show QR in stderr for local debugging and emit structured event.
+        // Render QR in terminal directly for scanning
+        process.stderr.write("\n=================== SCAN THIS QR CODE WITH WHATSAPP ===================\n");
         qrcodeTerminal.generate(qr, { small: true }, (code: string) => {
           process.stderr.write(code + "\n");
         });
+        process.stderr.write("========================================================================\n\n");
         emit({ type: "qr", data: qr });
       }
 
@@ -80,9 +102,9 @@ async function main(): Promise<void> {
           emit({ type: "status", status: "disconnected" });
           emit({ type: "error", message: "Logged out from WhatsApp" });
         } else {
-          // Attempt reconnect for transient failures.
           emit({ type: "status", status: "disconnected" });
-          startSocket();
+          // Safe delay to prevent 428 rapid reconnect loops
+          reconnectTimer = setTimeout(startSocket, 3500);
         }
       } else if (connection === "open") {
         emit({ type: "status", status: "connected" });
@@ -106,7 +128,11 @@ async function main(): Promise<void> {
         if (isFromMe) {
           const selfNumber = sock?.user?.id?.split(":")[0] || "";
           const isSelf = selfNumber && jid.includes(selfNumber);
-          const isCommand = text.toLowerCase().includes("nadeem") || text.toLowerCase().includes("نديم") || text.startsWith("/") || text.startsWith("!");
+          const isCommand =
+            text.toLowerCase().includes("nadeem") ||
+            text.toLowerCase().includes("نديم") ||
+            text.startsWith("/") ||
+            text.startsWith("!");
           if (!isSelf && !isCommand) {
             continue;
           }
@@ -165,6 +191,5 @@ async function main(): Promise<void> {
 }
 
 main().catch((err) => {
-  emit({ type: "error", message: `Fatal: ${err.message}` });
-  process.exit(1);
+  emit({ type: "error", message: String(err) });
 });
