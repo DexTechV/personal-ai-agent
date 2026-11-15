@@ -11,6 +11,7 @@ __pycache__/
 
 # Cache & Data
 data/
+auth_data/
 *.db
 *.sqlite
 .nadim/

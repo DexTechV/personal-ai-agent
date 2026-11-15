@@ -285,12 +285,55 @@ class NadimOrchestrator:
                 "dispatch_to_contact": None,
             }
 
-        # 6. University schedule / Calendar
-        if any(w in text_lower for w in ["schedule", "lecture", "class", "university", "محاضرة", "جدول", "كلية"]):
+        # 6. Check incoming WhatsApp chats & messages ("who texted me", "did anyone message", "chats", "حد بعتلي")
+        if any(w in text_lower for w in ["who texted", "who messaged", "check chats", "my chats", "any messages", "مين كلمني", "حد بعتلي", "رسائل"]):
+            recent = (live_context or {}).get("recent_messages", [])
+            if recent:
+                lines = []
+                for m in recent[-5:]:
+                    s = m.get("sender_name", "Unknown")
+                    t = m.get("text", "")
+                    lines.append(f"• *{s}*: \"{t[:60]}\"")
+                summary = "\n".join(lines)
+                return {
+                    "reply": f"Here is what came in on WhatsApp recently, Dani:\n{summary}",
+                    "dispatch_to_contact": None,
+                }
+            return {
+                "reply": "No new messages from contacts recently, Dani. All routine group notifications are being kept quiet so you can focus.",
+                "dispatch_to_contact": None,
+            }
+
+        # 7. University schedule / Real Calendar
+        if any(w in text_lower for w in ["schedule", "lecture", "class", "university", "calendar", "محاضرة", "جدول", "كلية"]):
+            from datetime import datetime, timedelta
+            target_date = datetime.now().strftime("%Y-%m-%d")
+            if "tomorrow" in text_lower or "بكره" in text_lower:
+                target_date = (datetime.now() + timedelta(days=1)).strftime("%Y-%m-%d")
+                date_label = "tomorrow"
+            else:
+                date_label = "today"
+
+            proposal = ToolProposal(
+                tool="calendar.list_events",
+                args={"target_date": target_date},
+                context="User requested real schedule",
+                tier=ToolTier.T0_OBSERVE,
+                origin_device_id=device_id,
+            )
+            res = self.tool_router.route_and_execute(proposal)
+            events = res.get("data", []) if res.get("success") else []
+            if events:
+                ev_descs = [f"• {ev.get('summary')} at {ev.get('start', '').split('T')[-1][:5]}" for ev in events]
+                return {
+                    "reply": f"Here is your real schedule for {date_label}, Dani:\n" + "\n".join(ev_descs),
+                    "dispatch_to_contact": None,
+                }
             return {
                 "reply": (
-                    "Tomorrow morning you have Architecture lecture followed by AutoCAD lab. "
-                    "You need to be on campus by 8:30 AM, which is why your 6:30 AM alarm gives you plenty of time."
+                    f"You don't have any classes or events scheduled on your calendar for {date_label} yet, Dani. "
+                    "To connect your live Google Calendar, add your secret iCal link (GOOGLE_CALENDAR_ICS) to .env, "
+                    "or tell me what to schedule and I'll track it!"
                 ),
                 "dispatch_to_contact": None,
             }

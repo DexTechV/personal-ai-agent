@@ -1,0 +1,14 @@
+version: '3.8'
+
+services:
+  nadeem:
+    build: .
+    container_name: project-nadeem
+    restart: unless-stopped
+    env_file:
+      - .env
+    volumes:
+      - ./auth_data:/root/.nadim/whatsapp_auth
+      - ./data:/app/nadim/data
+    stdin_open: true
+    tty: true

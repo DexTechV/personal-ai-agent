@@ -81,6 +81,7 @@ class NadeemLiveSystem:
         self.daniel_jid = "91302985232609@lid"
         self.alarm_sent_today = False
         self.last_reply_sent: str = ""
+        self.recent_chat_history: list = []
 
         # Memory Store & Continuous Learner
         self.memory_store = MemoryStore(data_dir / "memory.db")
@@ -199,6 +200,18 @@ class NadeemLiveSystem:
         print(f"\n[Incoming WhatsApp] From: {sender_name} | JID: {jid} | FromDaniel: {is_from_daniel}")
         print(f"[Message]: {display_text}")
 
+        # Index incoming message into recent chats (for digging/summaries)
+        if not is_from_daniel:
+            self.recent_chat_history.append({
+                "sender_name": sender_name,
+                "sender": sender,
+                "text": text,
+                "is_group": is_group,
+                "time": time.time(),
+            })
+            if len(self.recent_chat_history) > 40:
+                self.recent_chat_history.pop(0)
+
         # Case 1: Daniel is chatting with Nadeem (The Boss!)
         # ALWAYS reply to Daniel's private chat — never into groups or other accounts!
         if is_from_daniel:
@@ -211,7 +224,11 @@ class NadeemLiveSystem:
                 self.trigger_morning_alarm_whatsapp()
                 return
 
-            res = self.orchestrator.process_utterance(clean_cmd or text, device_id="daniels_phone")
+            res = self.orchestrator.process_utterance(
+                clean_cmd or text,
+                device_id="daniels_phone",
+                live_context={"recent_messages": self.recent_chat_history},
+            )
             reply = res.get("reply", "") if isinstance(res, dict) else str(res)
             self.last_reply_sent = reply
 

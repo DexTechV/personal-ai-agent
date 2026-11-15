@@ -301,10 +301,12 @@ async function main(): Promise<void> {
       try {
         const filePath = cmd.file as string;
         const audioBuffer = fs.readFileSync(filePath);
+        const ext = path.extname(filePath).toLowerCase();
+        const mimetype = ext === ".mp3" ? "audio/mpeg" : (ext === ".ogg" ? "audio/ogg; codecs=opus" : "audio/mp4");
         const sent = await sock.sendMessage(cmd.jid as string, {
           audio: audioBuffer,
-          mimetype: "audio/mp4",
-          ptt: true,
+          mimetype: mimetype,
+          ptt: false,
         });
         if (sent?.key?.id) {
           sentMessageIds.add(sent.key.id);
