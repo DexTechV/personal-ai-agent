@@ -24,9 +24,19 @@ from typing import Any, Callable, Dict, List, Optional
 
 logger = logging.getLogger(__name__)
 
-# Path to the compiled Baileys bridge in OpenJarvis
-BRIDGE_DIR = Path(__file__).resolve().parents[2] / "OpenJarvis" / "src" / "openjarvis" / "channels" / "whatsapp_baileys_bridge"
-BRIDGE_JS = BRIDGE_DIR / "dist" / "bridge.js"
+def get_bridge_js() -> Path:
+    candidates = [
+        Path(__file__).resolve().parent / "whatsapp_baileys_bridge" / "dist" / "bridge.js",
+        Path(__file__).resolve().parents[3] / "OpenJarvis" / "src" / "openjarvis" / "channels" / "whatsapp_baileys_bridge" / "dist" / "bridge.js",
+        Path(__file__).resolve().parents[2] / "OpenJarvis" / "src" / "openjarvis" / "channels" / "whatsapp_baileys_bridge" / "dist" / "bridge.js",
+        Path.cwd() / "OpenJarvis" / "src" / "openjarvis" / "channels" / "whatsapp_baileys_bridge" / "dist" / "bridge.js",
+    ]
+    for c in candidates:
+        if c.exists():
+            return c
+    return candidates[0]
+
+BRIDGE_JS = get_bridge_js()
 DEFAULT_AUTH_DIR = Path.home() / ".nadim" / "whatsapp_auth"
 
 
@@ -166,6 +176,7 @@ class WhatsAppBridge:
             elif etype == "qr":
                 qr_data = event.get("data", "")
                 self.last_qr_data = qr_data
+                print("\n[WhatsApp]: QR Code received! Point your phone camera at the screen now:\n", flush=True)
                 if self.on_qr:
                     self.on_qr(qr_data)
 
@@ -186,5 +197,5 @@ class WhatsAppBridge:
         for line in proc.stderr:
             if self._stop_event.is_set():
                 break
-            # Print stderr directly so the QR code appears in Daniel's terminal!
-            print(line, end="")
+            # Print stderr directly so the QR code appears in Daniel's terminal immediately!
+            print(line, end="", flush=True)

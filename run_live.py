@@ -13,6 +13,7 @@ Connects Nadeem directly to Daniel's phone & real-world environment:
 from __future__ import annotations
 
 import os
+import re
 import sys
 import time
 from pathlib import Path
@@ -97,9 +98,19 @@ class NadeemLiveSystem:
         sender = event.get("sender", "unknown")
         text = event.get("text", "")
         jid = event.get("jid", "")
-        print(f"\n[Incoming WhatsApp] From: {sender} | JID: {jid}")
+        is_from_daniel = event.get("from_me", False)
+        print(f"\n[Incoming WhatsApp] From: {sender} | JID: {jid} | FromDaniel: {is_from_daniel}")
         print(f"[Message]: {text}")
 
+        # Case 1: Daniel is chatting directly with Nadeem on WhatsApp!
+        if is_from_daniel:
+            clean_cmd = re.sub(r"^(?:nadeem|نديم|/n|!n)\s*", "", text, flags=re.IGNORECASE).strip()
+            reply = self.orchestrator.process_utterance(clean_cmd or text, device_id="daniels_phone")
+            print(f"[Nadeem WhatsApp Reply to Daniel]: '{reply}'")
+            self.whatsapp.send_message(jid, f"🤖 *Nadeem:*\n{reply}")
+            return
+
+        # Case 2: Incoming message from an external contact (Digital Twin Mode)
         # Check family
         is_family = any(w in sender.lower() or w in text.lower() for w in ["baba", "mama", "father", "mother", "بابا", "ماما"])
         relation = "parent" if is_family else "friend"
@@ -122,9 +133,9 @@ class NadeemLiveSystem:
         elif res.action_taken == "flagged_for_daniel":
             alert_text = f"Message from {sender}: {text}"
             print(f"[Alerting Daniel]: {alert_text}")
-            # Alert on speaker and forward to Telegram if connected!
             self.tts.speak(f"Dani, you have an important message from {sender} that needs your personal reply.", wait=False)
-            self.telegram.send_alert_to_daniel(f"Important WhatsApp message from **{sender}**:\n\"{text}\"")
+            if self.telegram.bot_token:
+                self.telegram.send_alert_to_daniel(f"Important WhatsApp message from **{sender}**:\n\"{text}\"")
 
     def _on_telegram_message(self, text: str, chat_id: int, sender_name: str) -> str:
         """Handle messages sent from Daniel's phone via Telegram."""
