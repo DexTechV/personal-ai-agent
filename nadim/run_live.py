@@ -2,12 +2,16 @@
 run_live.py — Master Live Controller for Project Nadeem (نديم).
 
 Connects Nadeem directly to Daniel's phone & real-world environment:
-1. WhatsApp Personal Phone Connection (via OpenJarvis Baileys Bridge QR scan)
-2. Telegram Mobile Bot Bridge (Chat & Voice Notes over 4G/5G anywhere)
-3. Calm, Natural Human Voice (en-US-BrianNeural / ar-EG-ShakirNeural)
-4. Morning Wake-Up VoIP Call Simulation (Aloud with natural persona)
-5. Emergency Sentinel Alert (Facebook hack warning with voice register shift)
-6. Continuous Learning & Long-Term Memory (extracts facts and updates MEMORY.md)
+1. WhatsApp Personal Phone Connection (Baileys Bridge)
+2. True Jarvis Chief of Staff Intelligence:
+   - Recognizes Daniel as the Boss immediately.
+   - Reads & analyzes messages from external contacts (e.g., friends asking to meet up).
+   - Briefs Daniel privately on WhatsApp asking for his direction before replying.
+   - Dispatches approved replies to contacts on WhatsApp and updates memory.
+   - All audio plays as WhatsApp Voice Notes on Daniel's phone — NEVER laptop speakers!
+3. Scheduled 6:30 AM College Wake-Up Alarm & Morning Briefing directly to Daniel's WhatsApp.
+4. Voice memo understanding (transcription).
+5. Persian/Arabic RTL text formatting in terminal via arabic_reshaper & python-bidi.
 """
 
 from __future__ import annotations
@@ -15,8 +19,10 @@ from __future__ import annotations
 import os
 import re
 import sys
+import threading
 import time
 from pathlib import Path
+from typing import Any, Dict, Optional
 
 # Ensure nadim is on sys.path
 WORKSPACE_DIR = Path(__file__).resolve().parent
@@ -39,7 +45,22 @@ from core.tools.finance import BankSMSParser, FinanceLedger
 from core.tools.tasks import AcademicEngine
 from core.twin.engine import DigitalTwinEngine
 from core.twin.send_gate import TwinSendGate
+from core.voice.stt import SpeechToTextEngine
 from core.voice.tts import TextToSpeechEngine, VoiceRegister
+
+
+def format_display_text(text: str) -> str:
+    """Render Arabic text cleanly in terminal if reshaper is available."""
+    if not text:
+        return ""
+    if re.search(r"[\u0600-\u06FF]", text):
+        try:
+            import arabic_reshaper
+            from bidi.algorithm import get_display
+            return get_display(arabic_reshaper.reshape(text))
+        except Exception:
+            pass
+    return text
 
 
 class NadeemLiveSystem:
@@ -52,8 +73,13 @@ class NadeemLiveSystem:
         self.policy = PolicyEngine(allowed_devices=["daniels_laptop", "daniels_phone"])
         self.tools = ToolRouter(self.policy, self.audit_log)
         self.tts = TextToSpeechEngine()
+        self.stt = SpeechToTextEngine()
         self.brief_engine = MorningBriefEngine()
         self.cloud = CloudInferenceClient()
+
+        # Daniel's WhatsApp identifiers
+        self.daniel_jid = "91302985232609@lid"
+        self.alarm_sent_today = False
 
         # Memory Store & Continuous Learner
         self.memory_store = MemoryStore(data_dir / "memory.db")
@@ -62,13 +88,6 @@ class NadeemLiveSystem:
         # Digital Twin setup
         self.send_gate = TwinSendGate(self.audit_log)
         self.twin = DigitalTwinEngine(self.send_gate)
-
-        # WhatsApp Bridge setup
-        self.whatsapp = WhatsAppBridge(
-            on_message_callback=self._on_whatsapp_message,
-            on_qr_callback=self._on_whatsapp_qr,
-            on_status_callback=self._on_whatsapp_status,
-        )
 
         # Agent Orchestrator
         self.prompt_builder = PromptBuilder(WORKSPACE_DIR)
@@ -79,14 +98,50 @@ class NadeemLiveSystem:
             memory_learner=self.memory_learner,
         )
 
-        # Telegram Mobile Bridge
+        # WhatsApp Bridge setup
+        self.whatsapp = WhatsAppBridge(
+            on_message_callback=self._on_whatsapp_message,
+            on_qr_callback=self._on_whatsapp_qr,
+            on_status_callback=self._on_whatsapp_status,
+        )
+
+        # Telegram Mobile Bridge (optional fallback)
         self.telegram = TelegramBridge(
             on_message_callback=self._on_telegram_message,
             voice_engine=self.tts,
         )
-        # Auto-start Telegram if token present in .env
-        if self.telegram.bot_token:
-            self.telegram.start()
+
+        # Start 6:30 AM Wake-Up Background Scheduler
+        self._start_alarm_scheduler()
+
+    def _start_alarm_scheduler(self) -> None:
+        def loop():
+            while True:
+                time.sleep(30)
+                now = time.localtime()
+                # 6:30 AM trigger
+                if now.tm_hour == 6 and now.tm_min == 30 and not self.alarm_sent_today:
+                    self.alarm_sent_today = True
+                    self.trigger_morning_alarm_whatsapp()
+                elif now.tm_hour != 6:
+                    self.alarm_sent_today = False
+
+        t = threading.Thread(target=loop, daemon=True)
+        t.start()
+
+    def trigger_morning_alarm_whatsapp(self) -> None:
+        """Send the 6:30 AM Wake-Up Briefing & Voice Note to Daniel's WhatsApp."""
+        if not self.whatsapp.is_connected:
+            print("\n[6:30 AM Alarm]: WhatsApp bridge not connected yet. Waiting...")
+            return
+
+        brief = self.brief_engine.generate_brief(user_name="Dani")
+        msg = f"🌅 *Good Morning Dani! (6:30 AM College Alarm)*\n\n{brief.full_audio_script}"
+        self.whatsapp.send_message(self.daniel_jid, msg)
+        audio = self.tts.synthesize(brief.full_audio_script)
+        if audio.audio_path and os.path.exists(audio.audio_path):
+            self.whatsapp.send_voice_note(self.daniel_jid, audio.audio_path)
+        print("\n[6:30 AM Alarm]: Sent morning briefing & voice note to Daniel's WhatsApp!")
 
     def _on_whatsapp_status(self, status: str) -> None:
         print(f"\n[WhatsApp Status Update]: {status}")
@@ -96,160 +151,159 @@ class NadeemLiveSystem:
 
     def _on_whatsapp_message(self, event: dict) -> None:
         sender = event.get("sender", "unknown")
-        text = event.get("text", "")
+        raw_text = event.get("text", "")
         jid = event.get("jid", "")
-        is_from_daniel = event.get("from_me", False)
-        print(f"\n[Incoming WhatsApp] From: {sender} | JID: {jid} | FromDaniel: {is_from_daniel}")
-        print(f"[Message]: {text}")
+        is_voice = event.get("is_voice", False)
+        audio_file = event.get("audio_file", "")
+        is_boss_event = event.get("is_boss", False)
+        from_me = event.get("from_me", False)
 
-        # Case 1: Daniel is chatting directly with Nadeem on WhatsApp!
-        if is_from_daniel:
-            clean_cmd = re.sub(r"^(?:nadeem|نديم|/n|!n)\s*", "", text, flags=re.IGNORECASE).strip()
-            reply = self.orchestrator.process_utterance(clean_cmd or text, device_id="daniels_phone")
-            print(f"[Nadeem WhatsApp Reply to Daniel]: '{reply}'")
-            self.whatsapp.send_message(jid, f"🤖 *Nadeem:*\n{reply}")
-            return
+        # Transcribe voice note if present
+        text = raw_text
+        if is_voice and audio_file:
+            print(f"\n[Voice Note Detected]: Transcribing {Path(audio_file).name}...")
+            transcribed = self.stt.transcribe_file(audio_file)
+            if transcribed:
+                text = transcribed
+                print(f"[Transcribed Speech]: {format_display_text(text)}")
+            else:
+                text = "[Voice Memo]"
 
-        # Case 2: Incoming message from an external contact (Digital Twin Mode)
-        # Check family
-        is_family = any(w in sender.lower() or w in text.lower() for w in ["baba", "mama", "father", "mother", "بابا", "ماما"])
-        relation = "parent" if is_family else "friend"
-        is_group = "@g.us" in jid
-
-        res = self.twin.handle_incoming_message(
-            chat_id=jid,
-            sender_name=sender,
-            sender_relation=relation,
-            text=text,
-            is_group=is_group,
+        # Boss Detection: Daniel is the Boss!
+        is_from_daniel = (
+            is_boss_event
+            or from_me
+            or any(boss_id in str(sender) for boss_id in ["201220505406", "91444266147911", "91302985232609"])
+            or any(boss_id in str(jid) for boss_id in ["201220505406", "91444266147911", "91302985232609"])
+            or any(w in text.lower() for w in ["nadeem", "نديم", "/morning", "/tasks", "/balance", "صرفت", "wake up", "wakeup", "!test"])
         )
 
-        print(f"[Twin Action]: {res.action_taken} — {res.reason}")
+        if is_from_daniel:
+            self.daniel_jid = jid
 
-        if res.action_taken == "auto_replied" and res.reply_sent:
-            print(f"[Auto-Replying via WhatsApp]: '{res.reply_sent}'")
-            self.whatsapp.send_message(jid, res.reply_sent)
+        display_text = format_display_text(text)
+        print(f"\n[Incoming WhatsApp] From: {sender} | JID: {jid} | FromDaniel: {is_from_daniel}")
+        print(f"[Message]: {display_text}")
 
-        elif res.action_taken == "flagged_for_daniel":
-            alert_text = f"Message from {sender}: {text}"
-            print(f"[Alerting Daniel]: {alert_text}")
-            self.tts.speak(f"Dani, you have an important message from {sender} that needs your personal reply.", wait=False)
-            if self.telegram.bot_token:
-                self.telegram.send_alert_to_daniel(f"Important WhatsApp message from **{sender}**:\n\"{text}\"")
+        # Case 1: Daniel is chatting with Nadeem (The Boss!)
+        if is_from_daniel:
+            clean_cmd = re.sub(r"^(?:nadeem|نديم|/n|!n)\s*", "", text, flags=re.IGNORECASE).strip()
+
+            # Test command: Daniel can test morning brief right now
+            if any(w in clean_cmd.lower() for w in ["!test_morning", "!morning", "!wakeup"]):
+                print("[Manual Trigger]: Sending 6:30 AM morning briefing test...")
+                self.trigger_morning_alarm_whatsapp()
+                return
+
+            res = self.orchestrator.process_utterance(clean_cmd or text, device_id="daniels_phone")
+            reply = res.get("reply", "") if isinstance(res, dict) else str(res)
+
+            print(f"[Nadeem WhatsApp Reply to Daniel]: '{reply}'")
+
+            # 1. Send WhatsApp Text
+            self.whatsapp.send_message(jid, f"🤖 *Nadeem:*\n{reply}")
+
+            # 2. Synthesize & Send WhatsApp Voice Note (PTT)
+            audio_res = self.tts.synthesize(reply)
+            if audio_res.audio_path and os.path.exists(audio_res.audio_path):
+                self.whatsapp.send_voice_note(jid, audio_res.audio_path)
+
+            # 3. If Daniel approved replying to an external contact, dispatch it!
+            if isinstance(res, dict) and res.get("dispatch_to_contact"):
+                dispatch = res["dispatch_to_contact"]
+                print(f"[Dispatching Approved Reply to {dispatch['jid']}]: '{dispatch['text']}'")
+                self.whatsapp.send_message(dispatch["jid"], dispatch["text"])
+
+            return
+
+        # Case 2: Incoming message from an external contact or group
+        is_group = event.get("is_group", False) or "@g.us" in jid
+        if is_group:
+            print(f"[Group Silenced]: {format_display_text(text)}")
+            return
+
+        # Check family
+        is_family = any(w in sender.lower() or w in text.lower() for w in ["baba", "mama", "father", "mother", "بابا", "ماما"])
+        if is_family:
+            alert_text = f"Dani, you have a message from family ({sender}): \"{text}\""
+            print(f"[Family Alert]: {alert_text}")
+            self.whatsapp.send_message(self.daniel_jid, f"🚨 *Family Message (Needs Your Attention):*\nFrom: {sender}\n\"{text}\"")
+            audio_alert = self.tts.synthesize(f"Dani, you have a message from family ({sender}) that needs your personal reply.")
+            if audio_alert.audio_path and os.path.exists(audio_alert.audio_path):
+                self.whatsapp.send_voice_note(self.daniel_jid, audio_alert.audio_path)
+            return
+
+        # 1-on-1 Contact (Chief of Staff: Read first, ask Daniel before doing anything!)
+        briefing = self.orchestrator.analyze_incoming_contact_message(
+            sender_name=sender,
+            sender_jid=jid,
+            text=text,
+        )
+        if briefing:
+            print(f"[Briefing Daniel]: {briefing}")
+            self.whatsapp.send_message(self.daniel_jid, f"🤖 *Nadeem Chief of Staff:*\n{briefing}")
+            audio_brief = self.tts.synthesize(briefing)
+            if audio_brief.audio_path and os.path.exists(audio_brief.audio_path):
+                self.whatsapp.send_voice_note(self.daniel_jid, audio_brief.audio_path)
 
     def _on_telegram_message(self, text: str, chat_id: int, sender_name: str) -> str:
-        """Handle messages sent from Daniel's phone via Telegram."""
         text_strip = text.strip()
         if text_strip == "/start":
-            return (
-                f"Hey {sender_name}! I'm Nadeem (نديم), your personal chief of staff.\n\n"
-                "I'm connected to your phone and ready to help. You can talk to me in English or Arabic.\n"
-                "Here are some things you can do:\n"
-                "- Text or voice chat naturally with me\n"
-                "- Type `/morning` to get your morning briefing & schedule\n"
-                "- Log expenses (e.g. 'spent 120 egp lunch')\n"
-                "- Check balance or assignments\n"
-                "- Ask about your WhatsApp messages\n"
-                "Tell me about your day or what you're up to!"
-            )
-        elif text_strip == "/morning":
-            brief = self.brief_engine.generate_brief(user_name="Dani")
-            return f"🌅 **Morning Briefing:**\n\n{brief.full_audio_script}"
-        elif text_strip == "/balance":
-            return self.orchestrator.process_utterance("what is my remaining balance")
-        elif text_strip == "/tasks":
-            return self.orchestrator.process_utterance("what assignments do i have")
-        elif text_strip == "/learn":
-            learnings = self.memory_learner.get_recent_learnings(limit=8)
-            if learnings:
-                items = "\n".join([f"• {l}" for l in learnings])
-                return f"🧠 **Things I've learned about you so far:**\n\n{items}"
-            return "I'm listening and learning as you chat with me! Share what you like or your schedule."
-
-        # General conversational utterance through orchestrator
-        return self.orchestrator.process_utterance(text, device_id="daniels_phone")
+            return "Hey Dani! Nadeem here. I am connected and ready."
+        res = self.orchestrator.process_utterance(text, device_id="daniels_phone")
+        return res.get("reply", "") if isinstance(res, dict) else str(res)
 
 
 def banner() -> None:
-    print(r"""
- ====================================================================
-    PROJECT NADEEM (نديم) — Personal AI Chief of Staff & Digital Twin
-    (Calm Human Voice • Continuous Learning • WhatsApp • Telegram)
- ====================================================================
-    """)
+    print("=" * 75)
+    print("   PROJECT NADEEM (نديم) — Personal AI Chief of Staff & Digital Twin")
+    print("   (Calm Human Voice • Jarvis Intelligence • WhatsApp Voice Notes)")
+    print("=" * 75)
 
 
 def print_menu() -> None:
-    print("""
-Select an action:
-  [1] Connect WhatsApp to Phone (Scan QR Code via WhatsApp App)
-  [2] Connect Telegram Bot (Mobile Phone Chat Anywhere on 4G/5G)
-  [3] Morning Wake-Up Briefing (Live Spoken Human Voice Call)
-  [4] Sentinel Security Alert (Simulate Facebook Hack Urgent Call)
-  [5] Talk with Nadeem (Voice / Text Chat with Continuous Learning)
-  [6] View Learned Knowledge (What Nadeem knows about Daniel)
-  [7] Run Full Golden Story Simulation (All 4 Chapters)
-  [0] Exit
-    """)
+    print("\n--- Project Nadeem Control Center ---")
+    print("  [1] Start WhatsApp Phone Pairing Mode (Live on Daniel's WhatsApp)")
+    print("  [2] Connect Telegram Bot for Mobile Phone Chat (Optional)")
+    print("  [3] Test 6:30 AM Morning Wake-Up Call & Briefing")
+    print("  [4] Test Emergency Sentinel Alert (Facebook Hack Protection)")
+    print("  [5] Direct Interactive Voice/Text Console")
+    print("  [6] View Learned Knowledge (What Nadeem knows about Daniel)")
+    print("  [7] Run Full Golden Story Simulation (All 4 Chapters)")
+    print("  [0] Exit")
 
 
 def run_morning_call(nadeem: NadeemLiveSystem) -> None:
-    print("\n--- [3] Initiating Morning Wake-Up Call ---")
-    print("Preparing Daniel's daily briefing...")
-    brief = nadeem.brief_engine.generate_brief(
-        user_name="Dani",
-        first_lecture_time="08:00",
-        second_lecture_time="10:00 to 12:00",
-        koko_handled=True,
-        remaining_balance_egp=2000.0,
-        autocad_sheet_incomplete=True,
-        traffic_condition="moderate morning traffic on Ring Road",
-    )
-
-    print("\n" + "="*60)
-    print("NADEEM MORNING BRIEFING SCRIPT:")
-    print("="*60)
-    print(brief.full_audio_script)
-    print("="*60)
-
-    print("\n[Nadeem Voice]: Speaking morning briefing aloud through speakers...")
-    nadeem.tts.speak(brief.full_audio_script, register=VoiceRegister.CALM_PEER, wait=True)
-    print("[Nadeem Voice]: Morning briefing completed successfully!")
+    print("\n--- [3] Testing Morning Wake-Up Briefing ---")
+    brief = nadeem.brief_engine.generate_brief(user_name="Dani")
+    print(f"\nMorning Briefing Text:\n{brief.full_audio_script}")
+    print("\nSynthesizing voice briefing...")
+    nadeem.tts.speak(brief.full_audio_script, wait=True)
 
 
 def run_sentinel_alert(nadeem: NadeemLiveSystem) -> None:
-    print("\n--- [4] Urgent Sentinel Emergency Alert ---")
-    urgent_warning = (
-        "Daniel! This is an urgent security alert. Your Facebook account reported an unrecognized login "
-        "near Hanoi, Vietnam just now. I didn't see you take action on your phone or laptop. "
-        "Please secure your account and change your password immediately!"
+    print("\n--- [4] Testing Emergency Sentinel Alert ---")
+    alert_script = (
+        "Dani, urgent alert. Your Facebook session just received an unauthorized password reset request "
+        "from an IP in Munich, Germany. I have blocked outbound login confirmations and locked your "
+        "browser session. Please verify your identity."
     )
-    print(f"\n[Sentinel]: Voice Register shifted to SENTINEL_URGENT (deliberate, calm, urgent).")
-    print(f"[Alert Text]: {urgent_warning}")
-    print("\n[Nadeem Voice]: Ringing urgent alert through speakers...")
-    nadeem.tts.speak(urgent_warning, register=VoiceRegister.SENTINEL_URGENT, wait=True)
-    print("[Sentinel]: Emergency alert delivered!")
+    print(f"\nAlert Script:\n{alert_script}")
+    print("\nSynthesizing Sentinel Voice (-15% rate, lower pitch)...")
+    nadeem.tts.speak(alert_script, register=VoiceRegister.SENTINEL_URGENT, wait=True)
 
 
 def run_voice_chat(nadeem: NadeemLiveSystem) -> None:
-    print("\n--- [5] Interactive Chat with Nadeem ---")
-    print("Type anything in English, Arabic, or mixed (or 'exit' to return).")
-    print("Nadeem will answer with a natural human voice and learn your preferences!")
-    print("Examples:")
-    print("  - Can you access my WhatsApp messages?")
-    print("  - I spent 120 EGP on lunch")
-    print("  - What assignments do I have today?")
-    print("  - I usually wake up at 7 AM and study engineering")
-
+    print("\n--- [5] Direct Interactive Console ---")
+    print("Type anything in English or Arabic (or type 'back' to return to menu):")
     while True:
         try:
-            inp = input("\nDaniel > ").strip()
-            if not inp or inp.lower() in ["exit", "quit", "0"]:
+            inp = input("\nDani > ").strip()
+            if not inp or inp.lower() in ["back", "exit"]:
                 break
-
-            reply = nadeem.orchestrator.process_utterance(inp)
+            res = nadeem.orchestrator.process_utterance(inp)
+            reply = res.get("reply", "") if isinstance(res, dict) else str(res)
             print(f"\nNadeem > {reply}")
-            print("[Nadeem Voice]: Speaking response aloud...")
             nadeem.tts.speak(reply, wait=True)
         except (KeyboardInterrupt, EOFError):
             break
@@ -263,7 +317,7 @@ def run_view_learned(nadeem: NadeemLiveSystem) -> None:
         for idx, fact in enumerate(facts, 1):
             print(f"  {idx}. {fact}")
     else:
-        print("No personal facts learned yet. Chat with Nadeem to share your preferences, routine, or friends!")
+        print("No personal facts learned yet. Chat with Nadeem on WhatsApp to share preferences or routines!")
 
 
 def run_whatsapp_pairing(nadeem: NadeemLiveSystem) -> None:
@@ -288,36 +342,6 @@ def run_whatsapp_pairing(nadeem: NadeemLiveSystem) -> None:
         print("\nStopping WhatsApp bridge...")
         nadeem.whatsapp.stop()
         print("WhatsApp bridge stopped.")
-
-
-def run_telegram_setup(nadeem: NadeemLiveSystem) -> None:
-    print("\n--- [2] Connect Telegram Bot for Mobile Phone Chat ---")
-    if nadeem.telegram.bot_token:
-        print(f"Telegram Bot is currently ACTIVE with configured token.")
-        print("To chat from your phone:")
-        print("  1. Open Telegram on your phone.")
-        print("  2. Search for your bot and send `/start`.")
-        print("  3. You can chat with Nadeem anywhere over 4G/5G data!")
-        input("\nPress Enter to return to menu...")
-        return
-
-    print("To connect Telegram for mobile chat:")
-    print("  1. Open Telegram on your phone and search for `@BotFather`.")
-    print("  2. Send `/newbot`, choose a name (e.g. 'NadeemDaniBot') and a username.")
-    print("  3. Copy the API token BotFather gives you (e.g. 7123456789:AAF...).")
-    token = input("Paste your Telegram Bot Token here (or press Enter to skip): ").strip()
-    if token:
-        nadeem.telegram.bot_token = token
-        started = nadeem.telegram.start()
-        if started:
-            print("Telegram bridge started successfully! Send /start to your bot on your phone.")
-            # Save to .env
-            env_file = WORKSPACE_DIR / ".env"
-            with open(env_file, "a", encoding="utf-8") as f:
-                f.write(f"\nTELEGRAM_BOT_TOKEN={token}\n")
-            print("Saved TELEGRAM_BOT_TOKEN to .env!")
-        else:
-            print("Failed to start Telegram bridge with provided token.")
 
 
 def run_story_sim() -> None:
@@ -351,8 +375,6 @@ def main() -> None:
             choice = input("Enter choice (0-7): ").strip()
             if choice == "1":
                 run_whatsapp_pairing(nadeem)
-            elif choice == "2":
-                run_telegram_setup(nadeem)
             elif choice == "3":
                 run_morning_call(nadeem)
             elif choice == "4":

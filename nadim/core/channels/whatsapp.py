@@ -147,6 +147,24 @@ class WhatsAppBridge:
             logger.error("Failed to send WhatsApp message: %s", exc)
             return False
 
+    def send_voice_note(self, jid: str, audio_path: str | Path) -> bool:
+        """Send an audio voice note (PTT) to any WhatsApp chat."""
+        try:
+            p = Path(audio_path).resolve()
+            if not p.exists():
+                logger.error("Audio file does not exist: %s", p)
+                return False
+            self.send_command({
+                "type": "send_voice",
+                "jid": jid,
+                "file": str(p),
+            })
+            logger.info("Sent WhatsApp voice note to %s: %s", jid, p.name)
+            return True
+        except Exception as exc:
+            logger.error("Failed to send WhatsApp voice note: %s", exc)
+            return False
+
     def _stdout_loop(self) -> None:
         """Process JSON line events from bridge stdout."""
         proc = self._process

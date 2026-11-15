@@ -1,32 +1,24 @@
 /**
  * OpenJarvis / Nadeem WhatsApp Baileys Bridge
  *
- * JSON-line protocol on stdio:
- *
- * Input commands (stdin):
- *   {"type":"send","jid":"<jid>","text":"<message>"}
- *   {"type":"disconnect"}
- *
- * Output events (stdout):
- *   {"type":"message","jid":"<jid>","sender":"<sender>","text":"<text>","message_id":"<id>","from_me":boolean}
- *   {"type":"status","status":"connected"|"disconnected"}
- *   {"type":"qr","data":"<qr-string>"}
- *   {"type":"error","message":"<description>"}
+ * Full bidirectional communication:
+ * - Text and PTT Voice Memos
+ * - Accurate Boss Detection (Daniel's self-chat and direct commands)
+ * - Anti-spam safe reconnect backoff
  */
 
 import makeWASocket, {
   Browsers,
   DisconnectReason,
+  downloadMediaMessage,
   fetchLatestWaWebVersion,
   useMultiFileAuthState,
   WASocket,
 } from "@whiskeysockets/baileys";
+import * as fs from "fs";
+import * as path from "path";
 import * as readline from "readline";
 import * as qrcodeTerminal from "qrcode-terminal";
-
-// ---------------------------------------------------------------------------
-// Helpers
-// ---------------------------------------------------------------------------
 
 function emit(event: Record<string, unknown>): void {
   process.stdout.write(JSON.stringify(event) + "\n");
@@ -44,12 +36,12 @@ function parseArgs(): { authDir: string } {
   return { authDir };
 }
 
-// ---------------------------------------------------------------------------
-// Main
-// ---------------------------------------------------------------------------
-
 async function main(): Promise<void> {
   const { authDir } = parseArgs();
+  const tempVoiceDir = path.join(authDir, "temp_voice");
+  if (!fs.existsSync(tempVoiceDir)) {
+    fs.mkdirSync(tempVoiceDir, { recursive: true });
+  }
 
   const { state, saveCreds } = await useMultiFileAuthState(authDir);
 
@@ -57,7 +49,7 @@ async function main(): Promise<void> {
   try {
     const fetched = await fetchLatestWaWebVersion();
     waVersion = fetched.version;
-  } catch (err) {
+  } catch {
     waVersion = undefined;
   }
 
@@ -100,7 +92,6 @@ async function main(): Promise<void> {
           emit({ type: "error", message: "Logged out from WhatsApp" });
         } else {
           emit({ type: "status", status: "disconnected" });
-          // Safe delay to prevent 428 rapid reconnect loops
           reconnectTimer = setTimeout(startSocket, 3500);
         }
       } else if (connection === "open") {
@@ -108,30 +99,70 @@ async function main(): Promise<void> {
       }
     });
 
-    sock.ev.on("messages.upsert", (m) => {
+    sock.ev.on("messages.upsert", async (m) => {
       for (const msg of m.messages) {
         if (!msg.message) continue;
+
+        const isVoice = Boolean(msg.message.audioMessage);
         const text =
           msg.message.conversation ||
           msg.message.extendedTextMessage?.text ||
-          "";
-        if (!text) continue;
+          msg.message.imageMessage?.caption ||
+          msg.message.videoMessage?.caption ||
+          (isVoice ? "[Voice Memo]" : "");
+
+        if (!text && !isVoice) continue;
 
         const isFromMe = Boolean(msg.key.fromMe);
         const jid = msg.key.remoteJid || "";
+        const isGroup = jid.endsWith("@g.us");
 
-        // If message is from Daniel's own account:
-        // allow it if it's sent in 'Message yourself' or mentions nadeem / starts with /
+        const meId = (sock?.user?.id || (state as any)?.creds?.me?.id || "").replace(/:\d+/, "").split("@")[0];
+        const meLid = ((sock?.user as any)?.lid || (state as any)?.creds?.me?.lid || "").replace(/:\d+/, "").split("@")[0];
+        const participant = (msg.key.participant || "").replace(/:\d+/, "").split("@")[0];
+        const remote = (jid || "").replace(/:\d+/, "").split("@")[0];
+
+        // Recognize Daniel: his phone number, his primary LID, his session LID (91302985232609)
+        const isSelfMatch = Boolean(
+          (meId && (remote.includes(meId) || participant.includes(meId))) ||
+          (meLid && (remote.includes(meLid) || participant.includes(meLid))) ||
+          remote.includes("91302985232609") ||
+          participant.includes("91302985232609") ||
+          remote.includes("201220505406") ||
+          participant.includes("201220505406") ||
+          remote.includes("91444266147911") ||
+          participant.includes("91444266147911")
+        );
+
+        const mentionsNadeem =
+          text.toLowerCase().includes("nadeem") ||
+          text.toLowerCase().includes("نديم") ||
+          text.startsWith("/") ||
+          text.startsWith("!");
+
+        let isBoss = false;
         if (isFromMe) {
-          const selfNumber = sock?.user?.id?.split(":")[0] || "";
-          const isSelf = selfNumber && jid.includes(selfNumber);
-          const isCommand =
-            text.toLowerCase().includes("nadeem") ||
-            text.toLowerCase().includes("نديم") ||
-            text.startsWith("/") ||
-            text.startsWith("!");
-          if (!isSelf && !isCommand) {
+          if (isSelfMatch || mentionsNadeem) {
+            isBoss = true;
+          } else {
+            // Outbound message to another contact not addressing Nadeem; ignore
             continue;
+          }
+        } else {
+          // Inbound message: if it is from Daniel's self-chat, his LID, or mentions Nadeem
+          if (isSelfMatch || mentionsNadeem) {
+            isBoss = true;
+          }
+        }
+
+        let audioFile = "";
+        if (isVoice) {
+          try {
+            const buffer = await downloadMediaMessage(msg, "buffer", {});
+            audioFile = path.join(tempVoiceDir, `voice_${Date.now()}.ogg`);
+            fs.writeFileSync(audioFile, buffer);
+          } catch (e) {
+            // audio download fallback
           }
         }
 
@@ -142,6 +173,10 @@ async function main(): Promise<void> {
           text,
           message_id: msg.key.id || "",
           from_me: isFromMe,
+          is_boss: isBoss,
+          is_group: isGroup,
+          is_voice: isVoice,
+          audio_file: audioFile,
         });
       }
     });
@@ -169,6 +204,21 @@ async function main(): Promise<void> {
         await sock.sendMessage(cmd.jid as string, { text: cmd.text as string });
       } catch (err: any) {
         emit({ type: "error", message: `Send failed: ${err.message}` });
+      }
+    } else if (cmd.type === "send_voice" && sock) {
+      try {
+        const filePath = cmd.file as string;
+        const audioBuffer = fs.readFileSync(filePath);
+        const ext = path.extname(filePath).toLowerCase();
+        const mimetype = ext === ".mp3" ? "audio/mpeg" : (ext === ".ogg" ? "audio/ogg; codecs=opus" : "audio/mp4");
+        await sock.sendMessage(cmd.jid as string, {
+          audio: audioBuffer,
+          mimetype: mimetype,
+          ptt: true,
+        });
+        emit({ type: "sent", to: cmd.jid, mode: "voice" });
+      } catch (err: any) {
+        emit({ type: "error", message: `Send voice failed: ${err.message}` });
       }
     } else if (cmd.type === "disconnect") {
       if (sock) {
