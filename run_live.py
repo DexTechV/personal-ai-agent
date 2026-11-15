@@ -183,13 +183,12 @@ class NadeemLiveSystem:
             else:
                 text = "Dani sent a voice memo"
 
-        # Boss Detection: Daniel is the Boss!
-        is_from_daniel = (
+        # Boss Detection: ONLY Daniel is the Boss!
+        is_from_daniel = bool(
             is_boss_event
-            or from_me
             or any(boss_id in str(sender) for boss_id in ["201220505406", "91444266147911", "91302985232609"])
             or any(boss_id in str(jid) for boss_id in ["201220505406", "91444266147911", "91302985232609"])
-            or any(w in text.lower() for w in ["nadeem", "نديم", "/morning", "/tasks", "/balance", "صرفت", "wake up", "wakeup", "!test"])
+            or (from_me and not jid.endswith("@g.us"))
         )
 
         # Ensure Daniel's private JID is updated to his direct self-chat, never a group

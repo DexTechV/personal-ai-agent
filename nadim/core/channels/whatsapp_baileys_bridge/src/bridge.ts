@@ -3,9 +3,9 @@
  *
  * Full bidirectional communication:
  * - Real Contact Names (from phone address book + pushName)
- * - Safe PTT Voice Note sending without broken external binaries
- * - Strict loop prevention (never replies to its own messages)
- * - Accurate Boss Detection (Daniel's self-chat and direct commands)
+ * - Safe PTT Voice Note sending
+ * - Strict loop prevention (sentMessageIds + sentMessageTexts + bot prefix filters)
+ * - Accurate Boss Detection (ONLY Daniel is the boss; strangers/contacts are NEVER the boss)
  */
 
 import makeWASocket, {
@@ -58,6 +58,7 @@ async function main(): Promise<void> {
   let reconnectTimer: NodeJS.Timeout | null = null;
   const contactsMap = new Map<string, string>();
   const sentMessageIds = new Set<string>();
+  const sentMessageTexts = new Set<string>();
 
   function updateContact(id: string, name?: string | null): void {
     if (!id || !name) return;
@@ -128,7 +129,7 @@ async function main(): Promise<void> {
       for (const msg of m.messages) {
         if (!msg.message) continue;
 
-        // Drop any message that was sent by this bot instance
+        // 1. Drop any message ID that Nadeem sent
         if (msg.key.id && sentMessageIds.has(msg.key.id)) {
           continue;
         }
@@ -150,14 +151,22 @@ async function main(): Promise<void> {
 
         if (!text && !isVoice) continue;
 
-        // CRITICAL: Stop self-echo loop! Never process messages from Nadeem himself!
+        const trimmed = text.trim();
+
+        // 2. Drop any exact text that Nadeem sent
+        if (sentMessageTexts.has(trimmed)) {
+          continue;
+        }
+
+        // 3. Drop any message that starts with Nadeem bot signatures
         if (
-          text.startsWith("🤖") ||
-          text.includes("*Nadeem:*") ||
-          text.includes("Nadeem:") ||
-          text.includes("نديم:") ||
-          text.includes("🚨 *Family Message") ||
-          text.includes("🤖 *Nadeem Chief of Staff:*")
+          trimmed.startsWith("🤖") ||
+          trimmed.startsWith("🌅") ||
+          trimmed.startsWith("🚨") ||
+          trimmed.includes("*Nadeem:*") ||
+          trimmed.includes("Nadeem:") ||
+          trimmed.includes("نديم:") ||
+          trimmed.includes("Chief of Staff")
         ) {
           continue;
         }
@@ -177,7 +186,7 @@ async function main(): Promise<void> {
         const participant = (msg.key.participant || "").replace(/:\d+/, "").split("@")[0];
         const remote = (jid || "").replace(/:\d+/, "").split("@")[0];
 
-        // Recognize Daniel: his phone number, his primary LID, his session LID (91302985232609, 91444266147911)
+        // Recognize Daniel: his phone number, his primary LID, his session LIDs
         const isSelfMatch = Boolean(
           (meId && (remote.includes(meId) || participant.includes(meId))) ||
           (meLid && (remote.includes(meLid) || participant.includes(meLid))) ||
@@ -195,8 +204,11 @@ async function main(): Promise<void> {
           text.startsWith("/") ||
           text.startsWith("!");
 
+        // STRICT BOSS LOGIC:
+        // ONLY Daniel can be the boss.
+        // A stranger/contact is NEVER the boss, even if they type "nadeem".
         let isBoss = false;
-        if (isFromMe) {
+        if (isFromMe || isSelfMatch) {
           if (isSelfMatch || mentionsNadeem) {
             isBoss = true;
           } else {
@@ -204,10 +216,8 @@ async function main(): Promise<void> {
             continue;
           }
         } else {
-          // Inbound message: if it is from Daniel's self-chat, his LID, or mentions Nadeem
-          if (isSelfMatch || mentionsNadeem) {
-            isBoss = true;
-          }
+          // Inbound message from an external contact or group
+          isBoss = false;
         }
 
         // Resolve Contact Name instead of raw phone/LID numbers
@@ -277,7 +287,9 @@ async function main(): Promise<void> {
 
     if (cmd.type === "send" && sock) {
       try {
-        const sent = await sock.sendMessage(cmd.jid as string, { text: cmd.text as string });
+        const textToSend = cmd.text as string;
+        sentMessageTexts.add(textToSend.trim());
+        const sent = await sock.sendMessage(cmd.jid as string, { text: textToSend });
         if (sent?.key?.id) {
           sentMessageIds.add(sent.key.id);
         }
