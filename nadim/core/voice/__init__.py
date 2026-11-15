@@ -4,16 +4,14 @@
 
 from core.voice.pipeline import VoicePipeline, PipelineState
 from core.voice.vad import VoiceActivityDetector
-from core.voice.stt import SpeechToText
-from core.voice.tts import TextToSpeech
-from core.voice.audio_io import AudioInput, AudioOutput
+from core.voice.stt import SpeechToTextEngine
+from core.voice.tts import TextToSpeechEngine, VoiceRegister
 
 __all__ = [
     "VoicePipeline",
     "PipelineState",
     "VoiceActivityDetector",
-    "SpeechToText",
-    "TextToSpeech",
-    "AudioInput",
-    "AudioOutput",
+    "SpeechToTextEngine",
+    "TextToSpeechEngine",
+    "VoiceRegister",
 ]

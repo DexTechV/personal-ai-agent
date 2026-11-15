@@ -1,0 +1,21 @@
+# Python
+__pycache__/
+*.pyc
+*.pyo
+*.pyd
+*.mp3
+*.wav
+
+# Secrets & Environment
+.env
+
+# Cache & Data
+data/
+*.db
+*.sqlite
+.nadim/
+
+# Cloned External Repos
+OpenJarvis/
+node_modules/
+dist/

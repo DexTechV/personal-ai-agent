@@ -1,4 +1,4 @@
-﻿# scripts/dev_setup.ps1 — Project Nadim Environment Setup Script for Windows 11
+# scripts/dev_setup.ps1 — Project Nadim Environment Setup Script for Windows 11
 
 Write-Host "==========================================================" -ForegroundColor Cyan
 Write-Host "       Project Nadim — Windows 11 Developer Setup         " -ForegroundColor Cyan
