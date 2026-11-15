@@ -92,7 +92,7 @@ class NadeemLiveSystem:
         print(f"\n[WhatsApp Status Update]: {status}")
 
     def _on_whatsapp_qr(self, qr_data: str) -> None:
-        print("\n[WhatsApp Pairing]: QR code updated! Scan using WhatsApp on your phone.")
+        pass
 
     def _on_whatsapp_message(self, event: dict) -> None:
         sender = event.get("sender", "unknown")

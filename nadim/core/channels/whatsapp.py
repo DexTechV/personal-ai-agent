@@ -176,7 +176,6 @@ class WhatsAppBridge:
             elif etype == "qr":
                 qr_data = event.get("data", "")
                 self.last_qr_data = qr_data
-                print("\n[WhatsApp]: QR Code received! Point your phone camera at the screen now:\n", flush=True)
                 if self.on_qr:
                     self.on_qr(qr_data)
 

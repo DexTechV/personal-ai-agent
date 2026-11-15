@@ -85,12 +85,9 @@ async function main(): Promise<void> {
       const { connection, lastDisconnect, qr } = update;
 
       if (qr) {
-        // Render QR in terminal directly for scanning
-        process.stderr.write("\n=================== SCAN THIS QR CODE WITH WHATSAPP ===================\n");
-        qrcodeTerminal.generate(qr, { small: true }, (code: string) => {
-          process.stderr.write(code + "\n");
-        });
-        process.stderr.write("========================================================================\n\n");
+        process.stderr.write("\n\n=================== SCAN THIS QR CODE WITH WHATSAPP ===================\n\n");
+        qrcodeTerminal.generate(qr, { small: true });
+        process.stderr.write("\n========================================================================\n\n");
         emit({ type: "qr", data: qr });
       }
 
