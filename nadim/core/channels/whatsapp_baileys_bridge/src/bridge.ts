@@ -3,9 +3,9 @@
  *
  * Full bidirectional communication:
  * - Real Contact Names (from phone address book + pushName)
- * - Native WhatsApp PTT Voice Notes (Opus OGG with waveform)
+ * - Safe PTT Voice Note sending without broken external binaries
+ * - Strict loop prevention (never replies to its own messages)
  * - Accurate Boss Detection (Daniel's self-chat and direct commands)
- * - Anti-spam safe reconnect backoff
  */
 
 import makeWASocket, {
@@ -16,7 +16,6 @@ import makeWASocket, {
   useMultiFileAuthState,
   WASocket,
 } from "@whiskeysockets/baileys";
-import { execFileSync } from "child_process";
 import * as fs from "fs";
 import * as path from "path";
 import * as readline from "readline";
@@ -24,37 +23,6 @@ import * as qrcodeTerminal from "qrcode-terminal";
 
 function emit(event: Record<string, unknown>): void {
   process.stdout.write(JSON.stringify(event) + "\n");
-}
-
-let ffmpegExecutable = "ffmpeg";
-try {
-  const installer = require("@ffmpeg-installer/ffmpeg");
-  if (installer && installer.path && fs.existsSync(installer.path)) {
-    ffmpegExecutable = installer.path;
-  }
-} catch {
-  // fallback to system ffmpeg
-}
-
-function convertToOpusOgg(inputPath: string, outputPath: string): boolean {
-  try {
-    execFileSync(
-      ffmpegExecutable,
-      [
-        "-y",
-        "-i", inputPath,
-        "-c:a", "libopus",
-        "-b:a", "32k",
-        "-vbr", "on",
-        outputPath,
-      ],
-      { stdio: "ignore" }
-    );
-    return fs.existsSync(outputPath);
-  } catch (err: any) {
-    emit({ type: "error", message: `FFmpeg voice conversion failed: ${err.message}` });
-    return false;
-  }
 }
 
 function parseArgs(): { authDir: string } {
@@ -176,6 +144,16 @@ async function main(): Promise<void> {
 
         if (!text && !isVoice) continue;
 
+        // CRITICAL: Stop self-echo loop! Never process messages from Nadeem himself!
+        if (
+          text.startsWith("🤖") ||
+          text.includes("*Nadeem:*") ||
+          text.includes("🚨 *Family Message") ||
+          text.includes("🤖 *Nadeem Chief of Staff:*")
+        ) {
+          continue;
+        }
+
         const isFromMe = Boolean(msg.key.fromMe);
         const jid = msg.key.remoteJid || "";
 
@@ -191,7 +169,7 @@ async function main(): Promise<void> {
         const participant = (msg.key.participant || "").replace(/:\d+/, "").split("@")[0];
         const remote = (jid || "").replace(/:\d+/, "").split("@")[0];
 
-        // Recognize Daniel: his phone number, his primary LID, his session LID (91302985232609)
+        // Recognize Daniel: his phone number, his primary LID, his session LID (91302985232609, 91444266147911)
         const isSelfMatch = Boolean(
           (meId && (remote.includes(meId) || participant.includes(meId))) ||
           (meLid && (remote.includes(meLid) || participant.includes(meLid))) ||
@@ -299,22 +277,10 @@ async function main(): Promise<void> {
     } else if (cmd.type === "send_voice" && sock) {
       try {
         const filePath = cmd.file as string;
-        let targetFile = filePath;
-        const ext = path.extname(filePath).toLowerCase();
-
-        // Convert MP3 or other formats to native WhatsApp Opus OGG
-        if (ext !== ".ogg") {
-          const oggPath = path.join(tempVoiceDir, `ptt_${Date.now()}.ogg`);
-          const converted = convertToOpusOgg(filePath, oggPath);
-          if (converted) {
-            targetFile = oggPath;
-          }
-        }
-
-        const audioBuffer = fs.readFileSync(targetFile);
+        const audioBuffer = fs.readFileSync(filePath);
         await sock.sendMessage(cmd.jid as string, {
           audio: audioBuffer,
-          mimetype: "audio/ogg; codecs=opus",
+          mimetype: "audio/mp4",
           ptt: true,
         });
         emit({ type: "sent", to: cmd.jid, mode: "voice" });

@@ -198,6 +198,15 @@ class NadimOrchestrator:
 
         text_lower = user_input.lower().strip()
 
+        # Voice memo acknowledgment
+        if "dani sent a voice memo" in text_lower:
+            return {
+                "reply": (
+                    "I received your voice note, Dani! I'm listening. You can also text me your tasks, expenses, or questions anytime."
+                ),
+                "dispatch_to_contact": None,
+            }
+
         # 2. Wake-up / Alarm / College test
         if any(w in text_lower for w in ["wake", "alarm", "morning brief", "صحيني", "منبه", "الصبح", "بكره", "college tomorrow"]):
             return {

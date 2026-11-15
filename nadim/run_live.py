@@ -159,6 +159,15 @@ class NadeemLiveSystem:
         is_boss_event = event.get("is_boss", False)
         from_me = event.get("from_me", False)
 
+        # Stop echo loop: strictly ignore any message sent by Nadeem himself
+        if (
+            raw_text.startswith("🤖")
+            or "*Nadeem:*" in raw_text
+            or "🚨 *Family Message" in raw_text
+            or "🤖 *Nadeem Chief of Staff:*" in raw_text
+        ):
+            return
+
         # Transcribe voice note if present
         text = raw_text
         if is_voice and audio_file:
@@ -168,7 +177,7 @@ class NadeemLiveSystem:
                 text = transcribed
                 print(f"[Transcribed Speech]: {format_display_text(text)}")
             else:
-                text = "[Voice Memo]"
+                text = "Dani sent a voice memo"
 
         # Boss Detection: Daniel is the Boss!
         is_from_daniel = (

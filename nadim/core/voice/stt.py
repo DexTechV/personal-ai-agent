@@ -11,7 +11,9 @@ Features:
 from __future__ import annotations
 
 import logging
+import os
 import re
+from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 logger = logging.getLogger(__name__)
@@ -82,45 +84,49 @@ class SpeechToTextEngine:
 
     def transcribe_file(self, audio_path: str | Path) -> str:
         """Transcribe an audio file (OGG, MP3, WAV, M4A) directly."""
-        p = Path(audio_path).resolve()
-        if not p.exists():
-            return ""
-
-        if self._model is not None:
-            try:
-                segments, _ = self._model.transcribe(
-                    str(p),
-                    beam_size=3,
-                    initial_prompt=", ".join(CUSTOM_VOCABULARY),
-                )
-                text = " ".join([seg.text for seg in segments])
-                clean = self.clean_transcript(text)
-                if clean:
-                    return clean
-            except Exception as ex:
-                logger.error("Whisper file transcription failed: %s", ex)
-
-        # Gemini Cloud Fallback if available
         try:
-            import os
-            from core.agent.cloud_engine import load_dotenv_if_present
-            load_dotenv_if_present()
-            key = os.environ.get("GEMINI_API_KEY") or os.environ.get("GOOGLE_API_KEY")
-            if key:
-                from google import genai
-                client = genai.Client(api_key=key)
-                uploaded = client.files.upload(file=str(p))
-                resp = client.models.generate_content(
-                    model="gemini-2.5-flash",
-                    contents=[
-                        uploaded,
-                        "Transcribe the spoken audio verbatim in its original language (Egyptian Arabic or English). Return only the transcript."
-                    ],
-                )
-                if resp.text:
-                    return self.clean_transcript(resp.text.strip())
-        except Exception as ex:
-            logger.debug("Gemini STT fallback failed: %s", ex)
+            p = Path(audio_path).resolve()
+            if not p.exists():
+                return ""
+
+            if self._model is not None:
+                try:
+                    segments, _ = self._model.transcribe(
+                        str(p),
+                        beam_size=3,
+                        initial_prompt=", ".join(CUSTOM_VOCABULARY),
+                    )
+                    text = " ".join([seg.text for seg in segments])
+                    clean = self.clean_transcript(text)
+                    if clean:
+                        return clean
+                except Exception as ex:
+                    logger.error("Whisper file transcription failed: %s", ex)
+
+            # Gemini Cloud Fallback if available
+            try:
+                import os
+                from core.agent.cloud_engine import load_dotenv_if_present
+                load_dotenv_if_present()
+                key = os.environ.get("GEMINI_API_KEY") or os.environ.get("GOOGLE_API_KEY")
+                if key:
+                    from google import genai
+                    client = genai.Client(api_key=key)
+                    uploaded = client.files.upload(file=str(p))
+                    resp = client.models.generate_content(
+                        model="gemini-2.5-flash",
+                        contents=[
+                            uploaded,
+                            "Transcribe the spoken audio verbatim in its original language (Egyptian Arabic or English). Return only the transcript."
+                        ],
+                    )
+                    if resp.text:
+                        return self.clean_transcript(resp.text.strip())
+            except Exception as ex:
+                logger.debug("Gemini STT fallback failed: %s", ex)
+
+        except Exception as outer_ex:
+            logger.warning("transcribe_file error: %s", outer_ex)
 
         return ""
 
