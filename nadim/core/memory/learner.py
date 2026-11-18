@@ -48,23 +48,26 @@ class MemoryLearner:
         for pattern, category in LEARNING_PATTERNS:
             match = pattern.search(user_text)
             if match:
-                fact_content = match.group(0).strip()
-                # Store in SQLite MemoryStore
-                fact = self.store.add_fact(
-                    content=fact_content,
-                    source="conversation_learning",
-                    confidence=0.90,
-                    category=category,
-                )
-                extracted.append({
-                    "id": fact.fact_id,
-                    "content": fact_content,
-                    "category": category,
-                })
-                logger.info("Nadim learned new fact [%s]: '%s'", category, fact_content)
+                try:
+                    fact_content = match.group(0).strip()
+                    # Store in SQLite MemoryStore
+                    fact = self.store.store(
+                        content=fact_content,
+                        source="conversation_learning",
+                        confidence=0.90,
+                        category=category,
+                    )
+                    extracted.append({
+                        "id": fact.fact_id,
+                        "content": fact_content,
+                        "category": category,
+                    })
+                    logger.info("Nadim learned new fact [%s]: '%s'", category, fact_content)
 
-                # Append to MEMORY.md for transparent inspection
-                self._append_to_memory_file(fact_content, category)
+                    # Append to MEMORY.md for transparent inspection
+                    self._append_to_memory_file(fact_content, category)
+                except Exception as ex:
+                    logger.warning("Failed storing learned fact: %s", ex)
 
         return extracted
 

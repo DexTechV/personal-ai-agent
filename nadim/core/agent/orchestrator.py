@@ -182,7 +182,10 @@ class NadimOrchestrator:
         """
         # Continuous learning: learn facts, preferences, routines
         if self.memory_learner is not None:
-            self.memory_learner.analyze_and_learn(user_input)
+            try:
+                self.memory_learner.analyze_and_learn(user_input)
+            except Exception as learn_ex:
+                logger.warning("Memory learner exception ignored: %s", learn_ex)
 
         # 1. Check if Daniel is answering a pending contact approval
         resolved = self._resolve_pending_approval(user_input)

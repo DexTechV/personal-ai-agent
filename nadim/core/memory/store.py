@@ -136,6 +136,9 @@ class MemoryStore:
         logger.info("Stored fact [%s]: %s (conf: %.2f)", fact.fact_id, fact.content, fact.confidence)
         return fact
 
+    # Alias for compatibility
+    add_fact = store
+
     def search(self, query: str, limit: int = 10) -> List[MemoryFact]:
         """Search memory facts using FTS5 match or fallback substring."""
         results: List[MemoryFact] = []
@@ -213,3 +216,8 @@ class MemoryStore:
                     )
                 )
         return results
+
+    def list_facts(self, limit: int = 20) -> List[MemoryFact]:
+        """List active verified facts."""
+        facts = self.list_all(include_tombstones=False)
+        return facts[:limit]

@@ -13,3 +13,5 @@
 
 ## Corrections log
 - (what Daniel corrected about me, so I don't re-learn the same error)
+
+- **[2026-11-18 10:11 | PREFERENCE]**: بحب اشرب قهوة الصبح بدري
